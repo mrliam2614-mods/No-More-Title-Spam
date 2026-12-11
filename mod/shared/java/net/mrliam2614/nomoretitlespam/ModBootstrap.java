@@ -1,4 +1,4 @@
-package net.mrliam2614.modtemplate;
+package net.mrliam2614.nomoretitlespam;
 
 public final class ModBootstrap {
     private ModBootstrap() {}

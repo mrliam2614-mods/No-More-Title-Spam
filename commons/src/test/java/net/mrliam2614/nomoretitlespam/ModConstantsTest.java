@@ -1,4 +1,4 @@
-package net.mrliam2614.modtemplate;
+package net.mrliam2614.nomoretitlespam;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
