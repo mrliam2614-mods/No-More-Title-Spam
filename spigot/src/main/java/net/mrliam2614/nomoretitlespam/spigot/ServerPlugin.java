@@ -1,4 +1,4 @@
-package net.mrliam2614.modtemplate.spigot;
+package net.mrliam2614.nomoretitlespam.spigot;
 
 import org.bukkit.plugin.java.JavaPlugin;
 

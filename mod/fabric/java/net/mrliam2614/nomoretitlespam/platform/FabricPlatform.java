@@ -1,7 +1,7 @@
-package net.mrliam2614.modtemplate.platform;
+package net.mrliam2614.nomoretitlespam.platform;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.api.FabricLoader;
-import net.mrliam2614.modtemplate.Platform;
+import net.mrliam2614.nomoretitlespam.Platform;
 import java.nio.file.Path;
 final class FabricPlatform implements Platform {
     public String loader(){return "fabric";}
