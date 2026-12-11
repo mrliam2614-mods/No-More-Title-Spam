@@ -1,0 +1,17 @@
+plugins { id 'java-library' }
+ext.templateRoot = rootProject.projectDir
+ext.mod = new Properties()
+rootProject.file('gradle.properties').withReader('UTF-8') { mod.load(it) }
+group = rootProject.property('mod_group')
+version = rootProject.property('mod_version')
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+repositories { mavenCentral() }
+apply from: rootProject.file('gradle/mod/libraries.gradle')
+dependencies {
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8'; options.release = 17 }
+tasks.withType(Test).configureEach { useJUnitPlatform() }
+tasks.withType(Jar).configureEach { preserveFileTimestamps = false; reproducibleFileOrder = true }

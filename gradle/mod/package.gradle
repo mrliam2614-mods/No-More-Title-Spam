@@ -1,0 +1,61 @@
+import java.util.zip.ZipFile
+import java.util.jar.JarFile
+// Verify the actual release artifact, not a development or sources JAR.
+def productionJar = tasks.named(productionTask)
+def releaseJar = productionJar
+if (embeddedLibraryNames) {
+    // Applied scripts have a separate classpath. Resolve the type from the applied plugin.
+    Class shadowJarType = project.plugins.getPlugin('com.gradleup.shadow').getClass().getClassLoader()
+        .loadClass('com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar')
+    releaseJar = tasks.register('embeddedModJar', shadowJarType) {
+        dependsOn productionJar
+        archiveClassifier = 'embedded'
+        from({ zipTree(productionJar.get().archiveFile.get().asFile) }) { exclude 'META-INF/MANIFEST.MF' }
+        configurations = [project.configurations.embeddedLibraries]
+        relocate 'net.mrliam2614.libraries', "${mod.mod_package}.internal.libraries"
+        exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class', 'META-INF/versions/**/module-info.class'
+        mergeServiceFiles()
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+        doFirst {
+            new JarFile(productionJar.get().archiveFile.get().asFile).withCloseable { original ->
+                original.manifest?.mainAttributes?.each { key,value -> manifest.attributes([(key.toString()):value.toString()]) }
+            }
+        }
+    }
+}
+def verify = tasks.register('verifyModJar') {
+    dependsOn releaseJar
+    inputs.file(releaseJar.flatMap { it.archiveFile })
+    doLast {
+        File artifact = releaseJar.get().archiveFile.get().asFile
+        new ZipFile(artifact).withCloseable { zip ->
+            String pkg = mod.mod_package.replace('.','/')
+            def required = ["${pkg}/ModBootstrap.class", "${pkg}/mod-info.properties"]
+            if ('config' in embeddedLibraryNames) required += "${pkg}/internal/libraries/config/ConfigStore.class"
+            if ('core' in embeddedLibraryNames) required += "${pkg}/internal/libraries/core/Platform.class"
+            required += loader == 'fabric' ? 'fabric.mod.json' : (loader == 'neoforge' && mc != '1.20.4' ? 'META-INF/neoforge.mods.toml' : 'META-INF/mods.toml')
+            def entrypoint = loader == 'fabric' ? (mod.mod_environment == 'client' ? 'FabricClient' : mod.mod_environment == 'server' ? 'FabricServer' : 'FabricEntrypoint') : (loader == 'forge' ? 'ForgeEntrypoint' : 'NeoForgeEntrypoint')
+            required += "${pkg}/platform/${entrypoint}.class"
+            required.each { name -> if (!zip.getEntry(name)) throw new GradleException("Missing ${name} in ${artifact.name}") }
+            zip.getInputStream(zip.getEntry("${pkg}/ModBootstrap.class")).withCloseable { stream ->
+                def input = new DataInputStream(stream)
+                input.readInt(); input.readUnsignedShort(); int major = input.readUnsignedShort()
+                if (major != javaLevel + 44) throw new GradleException("Unexpected Java bytecode version ${major} for Java ${javaLevel}")
+            }
+            def names = zip.entries().collect { it.name }
+            if (names.any { it.startsWith('net/mrliam2614/libraries/') }) throw new GradleException('Unrelocated library classes leaked into jar')
+            if (names.size() != names.toSet().size()) throw new GradleException('Duplicate jar entries')
+            if (names.any { it.startsWith('net/minecraft/') || it.startsWith('org/junit/') }) throw new GradleException('Game or test dependencies leaked into jar')
+        }
+    }
+}
+tasks.register('packageMod', Copy) {
+    dependsOn tasks.named('test'), verify
+    from(releaseJar.flatMap { it.archiveFile })
+    into new File(templateRoot, "build/distributions/mod/${loader}/${mc}")
+    rename { "${mod.mod_id}-${mod.mod_version}.jar" }
+    // Prevent old output from being mistaken for a new successful build.
+    outputs.upToDateWhen { false }
+}
+tasks.named('check') { dependsOn verify }

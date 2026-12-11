@@ -1,0 +1,6 @@
+name: '${id}'
+version: '${version}'
+main: ${pkg}.spigot.ServerPlugin
+api-version: '${apiVersion}'
+author: '${author}'
+${packetDependency}

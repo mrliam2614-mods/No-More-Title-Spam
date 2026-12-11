@@ -1,0 +1,9 @@
+neoForge {
+    version = loaderVersion
+    runs {
+        client { client() }
+        server { server(); programArgument '--nogui' }
+    }
+    mods { "${mod.mod_id}" { sourceSet sourceSets.main } }
+}
+ext.productionTask = 'jar'

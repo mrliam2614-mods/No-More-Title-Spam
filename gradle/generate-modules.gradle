@@ -1,0 +1,26 @@
+apply from: file('gradle/matrix.gradle')
+def generated = file('gradle/generated')
+def writeIfChanged = { File dest, String text ->
+    if (!dest.isFile() || dest.getText('UTF-8') != text) dest.setText(text, 'UTF-8')
+}
+modTargets.each { t ->
+    File dest = new File(generated,t.id); dest.mkdirs()
+    def pluginLines = ["    id 'com.gradleup.shadow' version '9.6.1'"]
+    switch (t.adapter) {
+        case 'fabric':
+            String pluginId = t.family == 'unobfuscated' ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
+            pluginLines << "    id '${pluginId}' version '${t.plugin}'"
+            break
+        case 'forge':
+            pluginLines << "    id 'net.minecraftforge.gradle' version '${t.plugin}'"
+            if (t.family == 'legacy') pluginLines << "    id 'net.minecraftforge.renamer' version '1.2.0'"
+            break
+        case 'neoforge':
+            pluginLines << "    id 'net.neoforged.moddev' version '${t.plugin}'"
+            break
+        default: throw new GradleException("Unknown adapter: ${t.adapter}; add its plugin declaration and build script")
+    }
+    writeIfChanged(new File(dest,'settings.gradle'), file('gradle/mod/module-settings.gradle.template').getText('UTF-8').replace('@TARGET@',t.id))
+    writeIfChanged(new File(dest,'build.gradle'), file('gradle/mod/module.gradle.template').getText('UTF-8').replace('@PLUGINS@',pluginLines.join('\n')).replace('@ADAPTER@',t.adapter))
+    writeIfChanged(new File(dest,'gradle.properties'), "targetMinecraft=${t.mc}\ntargetLoader=${t.loader}\ntargetLoaderVersion=${t.loaderVersion}\ntargetJava=${t.java}\ntargetFamily=${t.family}\norg.gradle.jvmargs=-Xmx2G -Dfile.encoding=UTF-8\norg.gradle.configuration-cache=false\norg.gradle.caching=true\n")
+}

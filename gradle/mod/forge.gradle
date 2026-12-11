@@ -1,0 +1,27 @@
+import org.gradle.jvm.tasks.Jar
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+}
+minecraft {
+    mappings channel: 'official', version: mc
+    runs {
+        register('client') { workingDir = layout.projectDirectory.dir('run/client') }
+        register('server') { workingDir = layout.projectDirectory.dir('run/server'); args '--nogui' }
+    }
+}
+dependencies {
+    implementation minecraft.dependency("net.minecraftforge:forge:${mc}-${loaderVersion}")
+    if (family == 'unobfuscated' || (mc.startsWith('1.21.') && mc.tokenize('.')[2].toInteger() >= 6)) {
+        annotationProcessor 'net.minecraftforge:eventbus-validator:7.0.5'
+    }
+}
+if (family == 'legacy') {
+    renamer.mappings.from minecraft.dependency.toSrgFile
+    renamer.classes(tasks.named('jar', Jar)) { archiveClassifier = 'srg' }
+    ext.productionTask = 'renameJar'
+} else {
+    ext.productionTask = 'jar'
+}

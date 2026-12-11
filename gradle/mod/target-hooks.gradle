@@ -1,0 +1,12 @@
+// Optional Gradle customizations, from the least specific layer to the most specific.
+def variants = new Properties()
+new File(templateRoot, 'mod/compatibility/variants.properties').withReader('UTF-8') { variants.load(it) }
+def aliases = variants.getProperty(mc, '').split(',').collect { it.trim() }.findAll { it }
+def layers = (["mod/compatibility/${loader}/${mc}", "mod/compatibility/shared/${mc}"] +
+    aliases.collect { "mod/compatibility/${loader}/variants/${it}" } +
+    aliases.collect { "mod/compatibility/shared/variants/${it}" } +
+    ["mod/compatibility/${loader}/${family}", "mod/compatibility/shared/${family}", "mod/${loader}", "mod/shared"]).unique()
+layers.reverse().each { path ->
+    File hook = new File(templateRoot, path + '/target.gradle')
+    if (hook.isFile()) apply from: hook
+}

@@ -1,0 +1,56 @@
+// Applied to the root project, not to the Spigot subproject.
+tasks.register('testSpigotAllVersions') {
+    group = 'spigot'
+    description = 'Compile and run Spigot tests against each configured API, without producing release JARs.'
+    doLast {
+        def profiles = new Properties()
+        file('spigot/targets.properties').withReader('UTF-8') { profiles.load(it) }
+        def sortVersions = { a, b ->
+            def x = a.tokenize('.').collect { it as int }
+            def y = b.tokenize('.').collect { it as int }
+            (0..2).collect { i -> (x.size() > i ? x[i] : 0) <=> (y.size() > i ? y[i] : 0) }.find { it != 0 } ?: 0
+        }
+        def versions = profiles.stringPropertyNames().sort(sortVersions)
+        if (!versions.contains('1.19.2')) throw new GradleException('Spigot matrix must contain 1.19.2')
+        def requested = providers.gradleProperty('spigotTestTargets').orNull
+        if (requested) {
+            def wanted = requested.split(',').collect { it.trim() }.findAll { it }.unique()
+            if (wanted.empty || !versions.containsAll(wanted)) throw new GradleException('Unknown or empty spigotTestTargets: ' + requested)
+            versions = versions.findAll { it in wanted }
+        }
+        def windows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')
+        def executable = new File(gradle.gradleHomeDir, windows ? 'bin/gradle.bat' : 'bin/gradle').absolutePath
+        def directory = layout.buildDirectory.dir('reports/spigot-compatibility').get().asFile
+        directory.mkdirs()
+        def summary = new File(directory, 'summary.tsv')
+        summary.setText('version\tstatus\tlog\n', 'UTF-8')
+        def failed = []
+        versions.each { mc ->
+            def args = [executable, '--console=plain', '--no-configuration-cache', ':spigot:test', ':spigot:classes',
+                        "-PspigotTarget=${mc}".toString(), '-PspigotMatrixCheck=true']
+            if (gradle.startParameter.offline) args << '--offline'
+            if (gradle.startParameter.refreshDependencies) args << '--refresh-dependencies'
+            def log = new File(directory, "${mc}.log")
+            boolean ok = false
+            try {
+                def execution = providers.exec {
+                    workingDir rootProject.projectDir
+                    environment 'JAVA_HOME', System.getProperty('java.home')
+                    ignoreExitValue = true
+                    commandLine(windows ? ['cmd.exe', '/d', '/c', 'call'] + args : args)
+                }
+                def result = execution.result.get()
+                log.setText(execution.standardOutput.asText.get() + '\n' + execution.standardError.asText.get(), 'UTF-8')
+                ok = result.exitValue == 0
+            } catch (Exception e) {
+                log.setText(e.toString() + '\n', 'UTF-8')
+            }
+            if (!ok) failed << mc
+            def status = ok ? 'PASS' : 'FAIL'
+            summary.append("${mc}\t${status}\t${log.name}\n", 'UTF-8')
+            logger.lifecycle("Spigot ${mc}: ${status}")
+        }
+        logger.lifecycle("Spigot API verification: ${versions.size() - failed.size()}/${versions.size()} passed. Report: ${summary}")
+        if (failed) throw new GradleException('Spigot API verification failed: ' + failed.join(', '))
+    }
+}

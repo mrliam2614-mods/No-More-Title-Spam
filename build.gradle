@@ -1,0 +1,168 @@
+import org.gradle.api.tasks.bundling.Zip
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
+import java.nio.file.Files
+
+plugins { id 'base' }
+
+apply from: file('gradle/matrix.gradle')
+Properties meta = new Properties()
+file('gradle.properties').withReader('UTF-8') { meta.load(it) }
+def modId = meta.mod_id
+def modVersion = meta.mod_version
+if (!(modVersion ==~ /[0-9A-Za-z][0-9A-Za-z.+_-]*/)) throw new GradleException('Invalid mod_version')
+def modEnabled = meta.getProperty('mod_enabled','true').toBoolean()
+def initialized = modId != 'modtemplate'
+
+def filterKeys = ['loader', 'mc', 'target']
+def filters = filterKeys.collectEntries { key ->
+    [(key): providers.gradleProperty(key).orNull?.split(',')?.collect { it.trim() }]
+}
+def hasFilters = filters.values().any { it != null }
+def selected = modTargets.findAll { t ->
+    (filters.loader == null || t.loader in filters.loader) &&
+    (filters.mc == null || t.mc in filters.mc) &&
+    (filters.target == null || t.id in filters.target)
+}
+def ideTarget = providers.gradleProperty('ideTarget').getOrElse(meta.getProperty('ide_target','fabric-1.21.1'))
+def requireMod = {
+    if (!initialized) throw new GradleException('Initialize the cloned template first (see README.md).')
+    if (!modEnabled) throw new GradleException('The mod edition is disabled.')
+}
+def matrixSelection = {
+    requireMod()
+    if (selected.empty) throw new GradleException('No matching targets. Run listTargets.')
+    selected
+}
+def singleSelection = {
+    requireMod()
+    def matches = hasFilters ? selected : modTargets.findAll { it.id == ideTarget }
+    if (matches.size() != 1) throw new GradleException('Select exactly one target with -Ptarget=fabric-1.21.1, or set ide_target in gradle.properties.')
+    matches
+}
+
+def generated = file('gradle/generated')
+def windows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')
+def gradleExe = new File(gradle.gradleHomeDir, windows ? 'bin/gradle.bat' : 'bin/gradle').absolutePath
+
+// Use one task per operation, not one Gradle task per loader/version combination.
+// Independent Gradle builds keep the loader plugin classpaths isolated.
+abstract class TargetProcesses {
+    @Inject abstract ExecOperations getExecOperations()
+}
+def processes = objects.newInstance(TargetProcesses)
+def executeTargets = { List targets, String childTask ->
+    def failed = []
+    targets.each { t ->
+        def dir = new File(generated, t.id)
+        if (!new File(dir, 'settings.gradle').isFile()) {
+            throw new GradleException("Missing generated module ${t.id}. Reload Gradle and retry.")
+        }
+        logger.lifecycle("[${t.id}] ${childTask}")
+        if (childTask == 'packageMod') {
+            project.delete(project.file("build/distributions/mod/${t.loader}/${t.mc}/${modId}-${modVersion}.jar"))
+        }
+        def command = [gradleExe, '--console=plain', childTask]
+        if (gradle.startParameter.offline) command << '--offline'
+        if (gradle.startParameter.refreshDependencies) command << '--refresh-dependencies'
+        def result = processes.execOperations.exec { spec ->
+            spec.workingDir(dir)
+            spec.environment('JAVA_HOME', System.getProperty('java.home'))
+            spec.commandLine(windows ? ['cmd.exe', '/d', '/c', 'call'] + command : command)
+            spec.ignoreExitValue = true
+            if (childTask == 'runClient' || childTask == 'runServer') spec.standardInput = System.in
+        }
+        if (result.exitValue != 0) failed << t.id
+    }
+    logger.lifecycle("${childTask}: ${targets.size() - failed.size()}/${targets.size()} targets passed.")
+    if (failed) throw new GradleException("${childTask} failed for: ${failed.join(', ')}")
+}
+
+tasks.register('listTargets') {
+    group = 'minecraft'; description = 'List mod targets, filtered by -Ploader, -Pmc or -Ptarget.'
+    doLast {
+        selected.each { println "${it.id.padRight(22)} Java ${it.java}   loader ${it.loaderVersion}" }
+        println "${selected.size()} mod targets"
+        if (findProject(':spigot') != null) {
+            println 'Spigot release baseline: ' + meta.getProperty('spigot_target','1.19.2')
+            println 'Spigot API profiles: ' + file('spigot/targets.properties').readLines().findAll { it ==~ /[0-9].*/ }.collect { it.split('=',2)[0] }.join(', ')
+        }
+    }
+}
+[
+    buildVersion: ['packageMod', 'Build and verify one mod target. Defaults to ide_target.'],
+    testVersion: ['test', 'Run unit tests for one mod target. Defaults to ide_target.'],
+    runClient: ['runClient', 'Launch the development client for one target.'],
+    runServer: ['runServer', 'Launch the development server for one target.']
+].each { name, info ->
+    tasks.register(name) {
+        group = 'minecraft'; description = info[1]
+        doLast { executeTargets(singleSelection(), info[0]) }
+    }
+}
+[
+    buildAllVersions: ['packageMod', 'Build, test and verify all selected mod targets.'],
+    testAllVersions: ['test', 'Run unit tests across all selected mod targets.']
+].each { name, info ->
+    tasks.register(name) {
+        group = 'minecraft'; description = info[1]
+        doLast { executeTargets(matrixSelection(), info[0]) }
+    }
+}
+
+tasks.register('bundleAllVersions', Zip) {
+    group = 'minecraft'; description = 'Build selected mod targets and bundle their release JARs.'
+    dependsOn tasks.named('buildAllVersions')
+    selected.each { t ->
+        from(file("build/distributions/mod/${t.loader}/${t.mc}/${modId}-${modVersion}.jar")) { into "${t.loader}/${t.mc}" }
+    }
+    archiveFileName = "${modId}-${modVersion}-mods.zip"
+    destinationDirectory = layout.buildDirectory.dir('bundles')
+    preserveFileTimestamps = false; reproducibleFileOrder = true
+}
+
+tasks.register('cleanGenerated') {
+    group = 'minecraft'; description = 'Remove generated target descriptors, build outputs and caches; preserve game data.'
+    doLast {
+        // Never delete an entire development instance: run/ may contain worlds and configs.
+        // Only remove files and directories owned by the generated Gradle builds.
+        if (Files.isSymbolicLink(generated.toPath())) throw new GradleException('Refusing to clean a symbolic link: ' + generated)
+        if (generated.isDirectory()) {
+            (generated.listFiles() ?: []).findAll { it.isDirectory() && !Files.isSymbolicLink(it.toPath()) && it.name ==~ /[a-z]+-[0-9]+(\.[0-9]+){1,2}/ }.each { dir ->
+                ['settings.gradle', 'build.gradle', 'gradle.properties', 'build', '.gradle'].each { name ->
+                    project.delete(new File(dir, name))
+                }
+                if (dir.list()?.length == 0) Files.delete(dir.toPath())
+            }
+            if (generated.list()?.length == 0) Files.delete(generated.toPath())
+        }
+        logger.lifecycle('Generated Gradle files cleaned. Development worlds and run directories were preserved. Reload Gradle to regenerate modules.')
+    }
+}
+
+tasks.register('buildCommons') { group = 'commons'; description = 'Build and test platform-neutral Java.'; dependsOn ':commons:build' }
+tasks.register('testCommons') { group = 'commons'; description = 'Run platform-neutral unit tests.'; dependsOn ':commons:test' }
+if (findProject(':spigot') != null) {
+    tasks.register('buildSpigot') { group = 'spigot'; description = 'Build and verify the Spigot release JAR.'; dependsOn ':spigot:packagePlugin' }
+    tasks.register('testSpigot') { group = 'spigot'; description = 'Run tests against the selected Spigot API.'; dependsOn ':spigot:test' }
+    apply from: file('gradle/spigot-compatibility.gradle')
+}
+// Standard Gradle build/check cover Commons and the enabled server edition.
+// Minecraft release builds are explicit to avoid resolving every loader during development.
+tasks.named('check') { dependsOn ':commons:check'; if (findProject(':spigot') != null) dependsOn ':spigot:check' }
+tasks.named('assemble') { dependsOn ':commons:assemble'; if (findProject(':spigot') != null) dependsOn ':spigot:packagePlugin' }
+if (file('template/Setup.java').isFile()) {
+    tasks.register('initMod', Exec) {
+        group = 'setup'; description = 'Initialize the cloned template and remove setup-only files.'
+        workingDir projectDir
+        def javaExe = new File(System.getProperty('java.home'), windows ? 'bin/java.exe' : 'bin/java')
+        commandLine javaExe.absolutePath, file('template/Setup.java').absolutePath,
+            providers.gradleProperty('newModId').getOrElse(''), providers.gradleProperty('newModName').getOrElse(''),
+            providers.gradleProperty('newEnvironment').getOrElse('both'), providers.gradleProperty('newSpigot').getOrElse('false'),
+            providers.gradleProperty('newModEnabled').getOrElse('true')
+    }
+}
+tasks.named('wrapper', Wrapper) {
+    gradleVersion = '9.8.2'; distributionType = Wrapper.DistributionType.BIN
+    distributionSha256Sum = '21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607'
+}

@@ -1,0 +1,20 @@
+Properties matrix = new Properties()
+file('gradle/minecraft.properties').withReader('UTF-8') { matrix.load(it) }
+Properties loaderSpecs = new Properties()
+file('gradle/loaders.properties').withReader('UTF-8') { loaderSpecs.load(it) }
+def targets = []
+matrix.stringPropertyNames().sort { a,b ->
+    def x = a.tokenize('.').collect { it as int }; def y = b.tokenize('.').collect { it as int }
+    (0..2).collect { i -> (x.size()>i ? x[i] : 0) <=> (y.size()>i ? y[i] : 0) }.find { it != 0 } ?: 0
+}.each { mc ->
+    if (!(mc ==~ /[0-9]+(\.[0-9]+){1,2}/)) throw new GradleException("Invalid Minecraft version ${mc}")
+    def v = matrix.getProperty(mc).split(/\|/,-1)
+    if (v.size() != 5 || !(v[0] in ['17','21','25']) || !(v[4] in ['legacy','modern','unobfuscated'])) throw new GradleException("Invalid matrix row ${mc}")
+    loaderSpecs.stringPropertyNames().sort().each { loader ->
+        def spec = loaderSpecs.getProperty(loader).split(/\|/,-1)
+        int column = spec[0] as int
+        if (v[column] != '-') targets << [id:"${loader}-${mc}".toString(), mc:mc, loader:loader, adapter:spec[1], plugin:spec[2], java:v[0], loaderVersion:v[column], family:v[4]]
+    }
+}
+
+ext.modTargets = targets

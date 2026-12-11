@@ -1,0 +1,27 @@
+// Only explicitly selected external Java artifacts are embedded. Minecraft and loader APIs are never shaded.
+def names = mod.getProperty('embedded_libraries', '').split(',').collect { it.trim() }.findAll { it }
+if (names.any { !(it in ['core','config']) }) throw new GradleException('Unknown embedded library: ' + names)
+configurations {
+    embeddedLibraries { canBeConsumed = false; canBeResolved = true }
+    implementation.extendsFrom(embeddedLibraries)
+}
+if (names) {
+    def repo = mod.getProperty('libraries_repository','').trim()
+    if (!repo) throw new GradleException('Set libraries_repository in root gradle.properties before enabling embedded_libraries.')
+    repositories {
+        if (repo == 'mavenLocal') {
+            mavenLocal { content { includeGroup('net.mrliam2614.libraries') } }
+        } else {
+            maven {
+                url = repo.contains(':') ? uri(repo) : new File(templateRoot, repo).toURI()
+                content { includeGroup('net.mrliam2614.libraries') }
+                def user = providers.gradleProperty('libraries_user').orNull
+                if (user) credentials { username = user; password = providers.gradleProperty('libraries_password').get() }
+            }
+        }
+    }
+    dependencies {
+        names.each { name -> embeddedLibraries "net.mrliam2614.libraries:${name}:${mod.getProperty('libraries_version')}" }
+    }
+}
+ext.embeddedLibraryNames = names

@@ -1,0 +1,23 @@
+# Generated Minecraft target projects (including development instances)
+/gradle/generated/
+/versions/generated/
+
+# Gradle state and build outputs
+.gradle/
+.gradle-bootstrap/
+**/build/
+
+# IDE and local machine configuration
+.idea/
+*.iml
+out/
+local.properties
+
+# Local Minecraft development instances
+**/run/
+
+# Local environment and JVM crash reports
+.env
+.env.local
+hs_err_pid*.log
+replay_pid*.log

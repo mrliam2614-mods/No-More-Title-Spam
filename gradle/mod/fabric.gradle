@@ -1,0 +1,17 @@
+repositories { maven { url = 'https://maven.fabricmc.net/' } }
+dependencies {
+    minecraft "com.mojang:minecraft:${mc}"
+    if (family == 'unobfuscated') {
+        implementation "net.fabricmc:fabric-loader:${loaderVersion}"
+    } else {
+        mappings loom.officialMojangMappings()
+        modImplementation "net.fabricmc:fabric-loader:${loaderVersion}"
+    }
+}
+loom {
+    runs {
+        client { client(); runDir 'run/client' }
+        server { server(); runDir 'run/server' }
+    }
+}
+ext.productionTask = family == 'unobfuscated' ? 'jar' : 'remapJar'

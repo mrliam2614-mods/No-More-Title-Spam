@@ -1,0 +1,121 @@
+import groovy.json.JsonOutput
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.api.tasks.testing.Test
+import org.gradle.jvm.tasks.Jar
+
+def root = project.ext.templateRoot
+Properties meta = new Properties()
+new File(root, 'gradle.properties').withReader('UTF-8') { meta.load(it) }
+ext.mod = meta
+ext.mc = property('targetMinecraft').toString()
+ext.loader = property('targetLoader').toString()
+ext.loaderVersion = property('targetLoaderVersion').toString()
+ext.family = property('targetFamily').toString()
+ext.javaLevel = property('targetJava').toString().toInteger()
+assert meta.mod_id ==~ /[a-z][a-z0-9_]{1,63}/ : 'Invalid mod_id'
+assert meta.mod_package ==~ /[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)+/ : 'Invalid mod_package'
+assert meta.mod_package.endsWith('.' + meta.mod_id) : 'mod_package must end in mod_id; isolate embedded libraries'
+assert meta.mod_environment in ['client','server','both']
+group = meta.mod_group
+version = meta.mod_version
+base.archivesName = meta.mod_id
+java { toolchain { languageVersion = JavaLanguageVersion.of(javaLevel) } }
+repositories { mavenCentral() }
+// Highest-priority file wins. Java sources remain editable in their original directories.
+def variants = new Properties()
+new File(root, 'mod/compatibility/variants.properties').withReader('UTF-8') { variants.load(it) }
+def aliases = variants.getProperty(mc, '').split(',').collect { it.trim() }.findAll { it }
+if (aliases.any { !(it ==~ /[a-zA-Z0-9_-]+/) }) throw new GradleException('Invalid source alias for ' + mc)
+// The same order is used for sources, resources, and tests. A relative path has one winner.
+def layers = (["mod/compatibility/${loader}/${mc}", "mod/compatibility/shared/${mc}"] +
+              aliases.collect { "mod/compatibility/${loader}/variants/${it}" } +
+              aliases.collect { "mod/compatibility/shared/variants/${it}" } +
+              ["mod/compatibility/${loader}/${family}", "mod/compatibility/shared/${family}",
+               "mod/${loader}", "mod/shared"]).unique()
+def sourceRoots = { String kind, String type ->
+    def leaf = kind == 'main' ? type : "test-${type}"
+    (layers.collect { new File(root, "${it}/${leaf}") } +
+        new File(root, "commons/src/${kind}/${type}")).findAll { it.isDirectory() }
+}
+// Mixins can be genuinely shared or declared for a single loader.
+ext.targetMixins = [meta.getProperty('mod_mixins',''), meta.getProperty(loader + '_mixins','')]
+    .collectMany { it.split(',').collect { name -> name.trim() }.findAll { it } }.unique()
+def configureSources = { source, List<File> dirs ->
+    source.setSrcDirs(dirs)
+    source.exclude { entry ->
+        if (entry.directory) return false
+        if (entry.file.name == '.gitkeep') return true
+        def relative = entry.relativePath.pathString
+        File first = dirs.collect { new File(it, relative) }.find { it.isFile() }
+        first != null && first.canonicalFile != entry.file.canonicalFile
+    }
+}
+sourceSets {
+    main {
+        configureSources(java, sourceRoots('main','java'))
+        configureSources(resources, sourceRoots('main','resources'))
+        resources.srcDir(layout.buildDirectory.dir('generated/metadata'))
+    }
+    test {
+        configureSources(java, sourceRoots('test','java'))
+        configureSources(resources, sourceRoots('test','resources'))
+    }
+}
+// Generate metadata rather than doing unsafe text substitutions in JSON/TOML.
+def json = { Object v -> JsonOutput.toJson(v) }
+def generateMetadata = tasks.register('generateMetadata') {
+    inputs.properties(meta.collectEntries { k,v -> [(k.toString()):v.toString()] })
+    inputs.properties([mc:mc,loader:loader,loaderVersion:loaderVersion,javaLevel:javaLevel, targetMixins:targetMixins.join(',')])
+    outputs.dir(layout.buildDirectory.dir('generated/metadata'))
+    doLast {
+        File dir = layout.buildDirectory.dir('generated/metadata').get().asFile
+        project.delete(dir); dir.mkdirs()
+        def id = meta.mod_id
+        if (loader == 'fabric') {
+            def entry = meta.mod_environment == 'client' ? 'client' : meta.mod_environment == 'server' ? 'server' : 'main'
+            def cl = entry == 'client' ? 'FabricClient' : entry == 'server' ? 'FabricServer' : 'FabricEntrypoint'
+            def data = [schemaVersion:1,id:id,version:meta.mod_version,name:meta.mod_name,
+                description:meta.mod_description,authors:[meta.mod_author],license:meta.mod_license,
+                environment:meta.mod_environment == 'both' ? '*' : meta.mod_environment,
+                entrypoints:[(entry):[meta.mod_package+'.platform.'+cl]],
+                depends:[fabricloader:">=${loaderVersion}",minecraft:mc,java:">=${javaLevel}"]]
+            if (targetMixins) data.mixins = targetMixins
+            new File(dir,'fabric.mod.json').setText(JsonOutput.prettyPrint(json(data)), 'UTF-8')
+        } else {
+            def isNeo = loader == 'neoforge'
+            def fileName = isNeo && mc != '1.20.4' ? 'neoforge.mods.toml' : 'mods.toml'
+            def loaderRange = '[1,)'
+            def side = meta.mod_environment == 'both' ? 'BOTH' : meta.mod_environment.toUpperCase(Locale.ROOT)
+            def dep = { String depId, String range ->
+                "[[dependencies.${id}]]\nmodId=${json(depId)}\n" +
+                (isNeo && mc != '1.20.4' ? 'type="required"\n' : 'mandatory=true\n') +
+                "versionRange=${json(range)}\nordering=${json('NONE')}\nside=${json(side)}\n"
+            }
+            File out = new File(dir,'META-INF/'+fileName); out.parentFile.mkdirs()
+            out.setText("modLoader=${json('javafml')}\nloaderVersion=${json(loaderRange)}\nlicense=${json(meta.mod_license)}\n[[mods]]\nmodId=${json(id)}\nversion=${json(meta.mod_version)}\ndisplayName=${json(meta.mod_name)}\nauthors=${json(meta.mod_author)}\ndescription=${json(meta.mod_description)}\n" +
+                (isNeo ? '' : (meta.mod_environment == 'both' ? '' : 'displayTest="IGNORE_ALL_VERSION"\n')) +
+                dep(isNeo ? 'neoforge' : 'forge',"[${loaderVersion},)") + dep('minecraft',"[${mc}]") +
+                (isNeo && mc != '1.20.4' ? targetMixins.collect { "[[mixins]]\nconfig=${json(it)}\n" }.join('') : ''), 'UTF-8')
+        }
+        File buildInfo = new File(dir, "${meta.mod_package.replace('.','/')}/mod-info.properties")
+        buildInfo.parentFile.mkdirs()
+        buildInfo.setText("id=${id}\nversion=${meta.mod_version}\nloader=${loader}\nminecraft=${mc}\nenvironment=${meta.mod_environment}\n",'UTF-8')
+    }
+}
+tasks.named('processResources') { dependsOn generateMetadata; duplicatesStrategy = DuplicatesStrategy.FAIL }
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8'; options.release = javaLevel }
+dependencies {
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+tasks.withType(Test).configureEach { useJUnitPlatform(); systemProperty 'template.target.minecraft', mc; systemProperty 'template.target.loader', loader; testLogging { events 'failed','skipped'; exceptionFormat 'full' } }
+tasks.withType(Jar).configureEach { preserveFileTimestamps = false; reproducibleFileOrder = true }
+// Per-target tests may be added under mod/compatibility/<loader>/<mc>/test-java.
+
+tasks.register('prepareIde') { dependsOn generateMetadata }
+
+if (loader == 'forge' || (loader == 'neoforge' && mc == '1.20.4')) {
+    def mixins = targetMixins.join(',')
+    if (mixins) tasks.named('jar', Jar) { manifest.attributes('MixinConfigs':mixins) }
+}

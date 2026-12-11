@@ -1,0 +1,11 @@
+// Generated during settings evaluation. Edit gradle/mod/ instead.
+plugins {
+    id 'java'
+@PLUGINS@
+}
+ext.templateRoot = file('../../..')
+apply from: new File(templateRoot, 'gradle/mod/target-common.gradle')
+apply from: new File(templateRoot, 'gradle/mod/@ADAPTER@.gradle')
+apply from: new File(templateRoot, 'gradle/mod/target-hooks.gradle')
+apply from: new File(templateRoot, 'gradle/mod/libraries.gradle')
+apply from: new File(templateRoot, 'gradle/mod/package.gradle')

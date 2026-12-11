@@ -1,0 +1,15 @@
+def meta = new Properties()
+file('gradle.properties').withReader('UTF-8') { meta.load(it) }
+rootProject.name = meta.getProperty('mod_id', 'modtemplate')
+include ':commons'
+if (meta.getProperty('spigot_enabled','false').toBoolean()) include ':spigot'
+def requested = gradle.startParameter.taskNames.collect { it.tokenize(':').last() }
+def cleanupOnly = !requested.empty && requested.every { it in ['clean', 'cleanGenerated'] }
+if (!cleanupOnly && meta.getProperty('mod_enabled','true').toBoolean() && meta.mod_id != 'modtemplate') {
+    apply from: file('gradle/generate-modules.gradle')
+    if (gradle.startParameter.taskNames.isEmpty() || gradle.startParameter.projectProperties.containsKey('ideTarget')) {
+        def target = gradle.startParameter.projectProperties.get('ideTarget') ?: meta.getProperty('ide_target','fabric-1.21.1')
+        if (!modTargets.any { it.id == target }) throw new GradleException('Unknown IDE target: ' + target)
+        includeBuild(file('gradle/generated/' + target))
+    }
+}

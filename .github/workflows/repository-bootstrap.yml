@@ -1,0 +1,39 @@
+name: Repository Bootstrap
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repository-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    if: >-
+      github.repository_owner == 'mrliam2614-mods' &&
+      github.event.created &&
+      !github.event.deleted &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create development branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/git/ref/heads/DEV"
+          if gh api "$endpoint" --silent 2>/dev/null; then
+            echo 'DEV already exists.'
+            exit 0
+          fi
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref=refs/heads/DEV -f sha="$GITHUB_SHA" --silent; then
+            # The organization workflow may have created the branch concurrently.
+            gh api "$endpoint" --silent
+          fi

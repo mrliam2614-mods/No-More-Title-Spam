@@ -1,0 +1,117 @@
+import java.util.zip.ZipFile
+
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '9.6.1' apply false
+}
+ext.templateRoot = rootProject.projectDir
+ext.mod = new Properties()
+rootProject.file('gradle.properties').withReader('UTF-8') { mod.load(it) }
+group = mod.mod_group
+version = mod.mod_version
+Properties profiles = new Properties()
+file('targets.properties').withReader('UTF-8') { profiles.load(it) }
+def target = providers.gradleProperty('spigotTarget').getOrElse(mod.getProperty('spigot_target', '1.19.2'))
+if (!profiles.containsKey(target)) throw new GradleException('Unknown Spigot target: ' + target)
+def spec = profiles.getProperty(target).split(/\|/, -1)
+if (spec.size() != 4 || !(spec[0] in ['17','21','25'])) throw new GradleException('Invalid Spigot profile: ' + target)
+def javaLevel = spec[0].toInteger()
+def packetEvents = mod.getProperty('spigot_packetevents','false').toBoolean()
+java { toolchain { languageVersion = JavaLanguageVersion.of(javaLevel) } }
+repositories {
+    mavenCentral()
+    maven { url = 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
+    if (packetEvents) maven { url = 'https://repo.codemc.io/repository/maven-releases/' }
+}
+dependencies {
+    compileOnly "org.spigotmc:spigot-api:${spec[1]}"
+    if (packetEvents) {
+        if (!spec[3]) throw new GradleException('PacketEvents version required for ' + target)
+        compileOnly "com.github.retrooper:packetevents-spigot:${spec[3]}"
+    }
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+// Source overrides affect server adapters only. Commons must remain platform independent.
+def configureSources = { source, String kind, String type ->
+    def dirs = [file("compatibility/${target}/${kind}/${type}"), file("src/${kind}/${type}"), rootProject.file("commons/src/${kind}/${type}")].findAll { it.isDirectory() }
+    source.setSrcDirs(dirs)
+    source.exclude { entry ->
+        if (entry.directory) return false
+        if (entry.file.name == '.gitkeep') return true
+        def relative = entry.relativePath.pathString
+        def first = dirs.collect { new File(it, relative) }.find { it.isFile() }
+        first != null && first.canonicalFile != entry.file.canonicalFile
+    }
+}
+sourceSets {
+    main { configureSources(java, 'main', 'java'); configureSources(resources, 'main', 'resources') }
+    test { configureSources(java, 'test', 'java'); configureSources(resources, 'test', 'resources') }
+}
+apply from: rootProject.file('gradle/mod/libraries.gradle')
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8'; options.release = javaLevel }
+tasks.withType(Test).configureEach { useJUnitPlatform() }
+tasks.named('processResources') {
+    def replacements = [version:mod.mod_version, id:mod.mod_id, pkg:mod.mod_package, apiVersion:spec[2],
+                        author:mod.mod_author, packetDependency:packetEvents ? 'depend: [packetevents]' : '']
+    inputs.properties(replacements)
+    filesMatching('plugin.yml') { expand(replacements) }
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+base.archivesName = mod.mod_id
+tasks.withType(Jar).configureEach { preserveFileTimestamps = false; reproducibleFileOrder = true }
+tasks.named('jar') { archiveClassifier = 'spigot' }
+if (embeddedLibraryNames) {
+    apply plugin: 'com.gradleup.shadow'
+    tasks.named('jar') { archiveClassifier = 'spigot-unshaded' }
+    tasks.named('shadowJar') {
+        archiveClassifier = 'spigot'
+        configurations = [project.configurations.embeddedLibraries]
+        relocate 'net.mrliam2614.libraries', "${mod.mod_package}.internal.libraries"
+        exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class', 'META-INF/versions/**/module-info.class'
+        mergeServiceFiles()
+    }
+    tasks.named('assemble') { dependsOn tasks.named('shadowJar') }
+}
+if (providers.gradleProperty('spigotMatrixCheck').map { it.toBoolean() }.getOrElse(false)) {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/compatibility/${target}"))
+}
+configurations.configureEach { resolutionStrategy.force "org.spigotmc:spigot-api:${spec[1]}" }
+dependencies {
+    testImplementation "org.spigotmc:spigot-api:${spec[1]}"
+    if (packetEvents) testImplementation "com.github.retrooper:packetevents-spigot:${spec[3]}"
+}
+def releaseJar = tasks.named(embeddedLibraryNames ? 'shadowJar' : 'jar')
+def verifyPluginJar = tasks.register('verifyPluginJar') {
+    dependsOn releaseJar
+    inputs.file(releaseJar.flatMap { it.archiveFile })
+    doLast {
+        new ZipFile(releaseJar.get().archiveFile.get().asFile).withCloseable { zip ->
+            def descriptor = zip.getEntry('plugin.yml')
+            if (descriptor == null) throw new GradleException('Missing plugin.yml')
+            def text = zip.getInputStream(descriptor).withCloseable { it.getText('UTF-8') }
+            def match = text =~ /(?m)^main:\s*([A-Za-z_][A-Za-z0-9_.]*)\s*$/
+            if (!match.find()) throw new GradleException('Missing or invalid plugin.yml main class')
+            def entrypoint = zip.getEntry(match.group(1).replace('.', '/') + '.class')
+            if (!entrypoint) throw new GradleException('Plugin entry point is missing from the JAR')
+            def entries = zip.entries().collect { it.name }
+            if (entries.size() != entries.toSet().size()) throw new GradleException('Duplicate JAR entries')
+            if (entries.any { it.startsWith('org/bukkit/') || it.startsWith('net/minecraft/') || it.startsWith('org/junit/') || it.startsWith('net/mrliam2614/libraries/') }) {
+                throw new GradleException('Platform, test or unrelocated library classes leaked into the plugin JAR')
+            }
+            zip.getInputStream(entrypoint).withCloseable { stream ->
+                def input = new DataInputStream(stream)
+                input.readInt(); input.readUnsignedShort()
+                if (input.readUnsignedShort() != javaLevel + 44) throw new GradleException('Unexpected server entry point bytecode version')
+            }
+        }
+    }
+}
+tasks.register('packagePlugin', Copy) {
+    dependsOn tasks.named('test'), verifyPluginJar
+    from(releaseJar.flatMap { it.archiveFile })
+    into rootProject.file(target == mod.getProperty('spigot_target','1.19.2') ? 'build/distributions/spigot' : "build/distributions/spigot/${target}")
+    rename { "${mod.mod_id}-${mod.mod_version}.jar" }
+    outputs.upToDateWhen { false }
+}
